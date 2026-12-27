@@ -41,6 +41,17 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         private const val MAX_PENDING_URIS = 100
         private const val MIN_CONFIDENCE = 0.75f
         private val organizedNameRegex = Regex("^[a-z0-9_]+_\\d+\\.[a-z0-9]+$")
+        private val ocrTokenRegex = Regex("[A-Za-z\u0900-\u097F]{3,}")
+
+        private val genericLabels = setOf(
+            "hand", "hands", "finger", "fingers", "arm", "arms", "skin",
+            "person", "human", "clothing", "smile", "face", "head",
+            "snapshot", "photography", "graphics", "font", "design"
+        )
+
+        private val ocrStopWords = setOf(
+            "the", "and", "for", "with", "from", "www", "http", "https", "com"
+        )
 
         private val latinRecognizer by lazy {
             TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -275,7 +286,7 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val ocrText = try {
             val latinResult = Tasks.await(latinRecognizer.process(image), 20, TimeUnit.SECONDS).text
             val devanagariResult = Tasks.await(devanagariRecognizer.process(image), 20, TimeUnit.SECONDS).text
-            "$latinResult $devanagariResult"
+            "$latinResult $devanagariResult".trim()
         } catch (_: Exception) {
             ""
         }
@@ -286,11 +297,38 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val labels = try {
             Tasks.await(imageLabeler.process(image), 20, TimeUnit.SECONDS)
         } catch (_: Exception) {
-            return null
+            emptyList()
         }
-        val best = labels.maxByOrNull { it.confidence } ?: return null
-        if (best.confidence < MIN_CONFIDENCE) return null
-        return best.text
+
+        val bestSpecificLabel = labels
+            .sortedByDescending { it.confidence }
+            .firstOrNull { label ->
+                val lower = label.text.lowercase(Locale.US).trim()
+                val isGeneric = lower in genericLabels
+                val requiredConf = if (isGeneric) 0.96f else MIN_CONFIDENCE
+                !isGeneric && label.confidence >= requiredConf
+            }
+
+        if (bestSpecificLabel != null) {
+            return bestSpecificLabel.text
+        }
+
+        val ocrFallback = extractCleanOcrKeyword(ocrText)
+        if (ocrFallback != null) return "doc_$ocrFallback"
+
+        return null
+    }
+
+    private fun extractCleanOcrKeyword(rawText: String): String? {
+        if (rawText.isBlank()) return null
+        val words = ocrTokenRegex.findAll(rawText)
+            .map { it.value.lowercase(Locale.ROOT) }
+            .filter { token -> token.length in 3..16 && token !in ocrStopWords }
+            .distinct()
+            .take(2)
+            .toList()
+        if (words.isEmpty()) return null
+        return words.joinToString("_")
     }
 
     private fun detectIndianCurrency(rawText: String): String? {
