@@ -38,7 +38,9 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         private const val PROCESSED = "processed_media_ids_v14"
         const val PENDING_WRITE_URIS = "pending_write_uris_v14"
         private const val BATCH_SIZE = 50
+        private const val MAX_PENDING_URIS = 100
         private const val MIN_CONFIDENCE = 0.75f
+        private val organizedNameRegex = Regex("^[a-z0-9_]+_\\d+\\.[a-z0-9]+$")
 
         private val latinRecognizer by lazy {
             TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -69,34 +71,19 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 break
             }
 
-            GalleryHistory.setCurrent(applicationContext, item.displayName)
-
             if (item.mimeType.equals("image/svg+xml", ignoreCase = true) || item.extension == "svg") {
-                GalleryHistory.add(
-                    applicationContext,
-                    item.displayName,
-                    item.displayName,
-                    "SKIPPED",
-                    "SVG vector files are not supported for preview or rename"
-                )
                 pending.remove(item.uri.toString())
                 processed.add(key)
-                completed++
                 continue
             }
 
             if (looksAlreadyOrganized(item.displayName, item.id)) {
-                GalleryHistory.add(
-                    applicationContext,
-                    item.displayName,
-                    item.displayName,
-                    "SKIPPED",
-                    "Filename already organized"
-                )
+                pending.remove(item.uri.toString())
                 processed.add(key)
-                completed++
                 continue
             }
+
+            GalleryHistory.setCurrent(applicationContext, item.displayName)
 
             var bitmap: Bitmap? = null
             try {
@@ -151,7 +138,9 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 processed.add(key)
                 completed++
             } catch (e: NeedsUserWritePermissionException) {
-                pending.add(e.uri.toString())
+                if (pending.size < MAX_PENDING_URIS) {
+                    pending.add(e.uri.toString())
+                }
                 GalleryHistory.add(
                     applicationContext,
                     item.displayName,
@@ -209,8 +198,11 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
     private fun looksAlreadyOrganized(displayName: String, id: Long): Boolean {
         val lower = displayName.lowercase(Locale.US)
-        return lower.endsWith("_$id.${displayName.substringAfterLast('.', "")}".lowercase(Locale.US)) ||
-            lower.startsWith("organized_media_")
+        val ext = lower.substringAfterLast('.', "")
+        return lower.startsWith("organized_media_") ||
+            lower.startsWith("media_") ||
+            lower.endsWith("_$id.$ext") ||
+            organizedNameRegex.matches(lower)
     }
 
     private data class MediaItem(
