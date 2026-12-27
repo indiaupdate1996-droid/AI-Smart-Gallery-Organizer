@@ -105,6 +105,18 @@ class MainActivity : AppCompatActivity() {
                 refreshDashboard()
             }
         }
+        val clearHistoryBtn = Button(this).apply {
+            text = "CLEAR HISTORY & COUNTERS"
+            setOnClickListener {
+                getSharedPreferences("gallery_organizer_state", Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply()
+                writePromptShownThisSession = false
+                status.text = "Status: History and counters cleared."
+                refreshDashboard()
+            }
+        }
         val section = makeText("SCAN & RENAME HISTORY", 19f).apply {
             setTextColor(0xFF8EA9FF.toInt())
             setPadding(0, 22, 0, 10)
@@ -121,6 +133,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(start)
         root.addView(scanNow)
         root.addView(stop)
+        root.addView(clearHistoryBtn)
         root.addView(section)
         root.addView(historyScroll)
         setContentView(root)
@@ -221,7 +234,7 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || writePromptShownThisSession) return
         val prefs = getSharedPreferences("gallery_organizer_state", Context.MODE_PRIVATE)
         val raw = prefs.getStringSet(OrganizerWorker.PENDING_WRITE_URIS, emptySet()).orEmpty()
-        val uris = raw.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }.take(20)
+        val uris = raw.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }.distinct().take(20)
         if (uris.isEmpty()) return
         writePromptShownThisSession = true
         val pendingIntent = MediaStore.createWriteRequest(contentResolver, uris)
