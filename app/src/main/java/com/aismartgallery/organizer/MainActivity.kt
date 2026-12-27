@@ -15,10 +15,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -61,7 +59,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(0xFF6D91FF.toInt())
         }
         val intro = TextView(this).apply {
-            text = "Photos • Videos • GIFs\nAI scans media online and renames the original file. No media is deleted. Each batch processes up to 5 files."
+            text = "Photos • Videos • GIFs\nOn-device AI identifies media offline and renames the original file only when confidence is high. No media is uploaded or deleted. Each batch processes up to 5 files."
             textSize = 15f
             setTextColor(0xFFE0E0E0.toInt())
             setPadding(0, 16, 0, 18)
@@ -145,9 +143,19 @@ class MainActivity : AppCompatActivity() {
                 setBackgroundColor(0xFF202020.toInt())
             }
             val state = TextView(this).apply {
-                text = if (statusText == "RENAMED") "✓ RENAMED" else "! FAILED"
+                text = when (statusText) {
+                    "RENAMED" -> "✓ RENAMED"
+                    "SKIPPED" -> "– SKIPPED"
+                    else -> "! FAILED"
+                }
                 textSize = 13f
-                setTextColor(if (statusText == "RENAMED") 0xFF69D39A.toInt() else 0xFFFF8585.toInt())
+                setTextColor(
+                    when (statusText) {
+                        "RENAMED" -> 0xFF69D39A.toInt()
+                        "SKIPPED" -> 0xFFB0B0B0.toInt()
+                        else -> 0xFFFF8585.toInt()
+                    }
+                )
             }
             val old = makeText("Old: ${item.optString("oldName")}", 14f)
             row.addView(state)
@@ -177,8 +185,7 @@ class MainActivity : AppCompatActivity() {
     private fun requestMediaPermission() = permissionLauncher.launch(requestedPermissions())
 
     private fun startOrganizer() {
-        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-        val request = PeriodicWorkRequestBuilder<OrganizerWorker>(15, TimeUnit.MINUTES).setConstraints(constraints).build()
+        val request = PeriodicWorkRequestBuilder<OrganizerWorker>(15, TimeUnit.MINUTES).build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(OrganizerWorker.PERIODIC_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
         enqueueOneBatch()
         status.text = "Status: Running. Android may delay background batches to save battery."
@@ -186,8 +193,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enqueueOneBatch() {
-        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-        val request = OneTimeWorkRequestBuilder<OrganizerWorker>().setConstraints(constraints).build()
+        val request = OneTimeWorkRequestBuilder<OrganizerWorker>().build()
         WorkManager.getInstance(this).enqueueUniqueWork(OrganizerWorker.ONE_TIME_NAME, ExistingWorkPolicy.KEEP, request)
         status.text = "Status: A batch has been queued. History updates when each file finishes."
     }

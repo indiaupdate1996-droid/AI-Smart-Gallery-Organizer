@@ -10,13 +10,14 @@ import android.net.Uri
 import android.provider.MediaStore
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     companion object {
@@ -25,6 +26,8 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         private const val PREFS = "gallery_organizer_state"
         private const val PROCESSED = "processed_media_ids"
         private const val BATCH_SIZE = 5
+        // Conservative threshold: uncertain results are never used to rename files.
+        private const val MIN_CONFIDENCE = 0.75f
     }
 
     override suspend fun doWork() = withContext(Dispatchers.IO) {
@@ -37,32 +40,53 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val key = "${item.id}:${item.isVideo}"
             if (processed.contains(key)) continue
             GalleryHistory.setCurrent(applicationContext, item.displayName)
+            var bitmap: Bitmap? = null
             try {
-                val bitmap = makePreview(item.uri, item.isVideo)
+                bitmap = makePreview(item.uri, item.isVideo)
                 if (bitmap == null) {
-                    GalleryHistory.add(applicationContext, item.displayName, "", "FAILED", "Preview could not be created")
+                    GalleryHistory.add(applicationContext, item.displayName, "", "FAILED", "Preview could not be created; original filename kept")
                     processed.add(key)
                     completed++
                     continue
                 }
-                val description = requestAiDescription(bitmap, item.mimeType)
-                bitmap.recycle()
+
+                val description = identifyOnDevice(bitmap)
+                if (description == null) {
+                    GalleryHistory.add(applicationContext, item.displayName, "", "FAILED", "AI confidence was too low; original filename kept")
+                    processed.add(key)
+                    completed++
+                    continue
+                }
+
                 val newName = safeFileName(description, item.extension, item.id)
-                renameOriginal(item.uri, newName)
-                GalleryHistory.add(applicationContext, item.displayName, newName, "RENAMED")
+                if (newName.equals(item.displayName, ignoreCase = true)) {
+                    GalleryHistory.add(applicationContext, item.displayName, item.displayName, "SKIPPED", "The filename already describes this media")
+                } else {
+                    renameOriginal(item.uri, newName)
+                    GalleryHistory.add(applicationContext, item.displayName, newName, "RENAMED", "Identified on-device; confidence threshold passed")
+                }
                 processed.add(key)
                 completed++
             } catch (e: Exception) {
-                GalleryHistory.add(applicationContext, item.displayName, "", "FAILED", e.message ?: "Unknown error")
+                GalleryHistory.add(applicationContext, item.displayName, "", "FAILED", e.message ?: "On-device identification or rename failed")
                 // Failed media remains eligible for retry in a later batch.
                 completed++
+            } finally {
+                bitmap?.recycle()
             }
         }
         prefs.edit().putStringSet(PROCESSED, processed).apply()
         Result.success()
     }
 
-    private data class MediaItem(val id: Long, val uri: Uri, val isVideo: Boolean, val mimeType: String, val extension: String, val displayName: String)
+    private data class MediaItem(
+        val id: Long,
+        val uri: Uri,
+        val isVideo: Boolean,
+        val mimeType: String,
+        val extension: String,
+        val displayName: String
+    )
 
     private fun queryMedia(): List<MediaItem> {
         val result = mutableListOf<MediaItem>()
@@ -72,8 +96,18 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true
         )
         for ((collection, isVideo) in collections) {
-            val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DISPLAY_NAME)
-            resolver.query(collection, projection, null, null, "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.DISPLAY_NAME
+            )
+            resolver.query(
+                collection,
+                projection,
+                null,
+                null,
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+            )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -96,35 +130,30 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
             try {
                 retriever.setDataSource(applicationContext, uri)
                 retriever.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            } finally { retriever.release() }
+            } finally {
+                retriever.release()
+            }
         } else {
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
         }
     }
 
-    private fun requestAiDescription(bitmap: Bitmap, mimeType: String): String {
-        require(!BuildConfig.AI_BACKEND_URL.contains("YOUR-SERVER")) { "AI server is not configured yet" }
-        val resized = Bitmap.createScaledBitmap(bitmap, minOf(bitmap.width, 768), minOf(bitmap.height, 768), true)
-        val bytes = ByteArrayOutputStream().use { out -> resized.compress(Bitmap.CompressFormat.JPEG, 78, out); out.toByteArray() }
-        if (resized !== bitmap) resized.recycle()
-        val payload = JSONObject().put("imageBase64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
-            .put("mimeType", mimeType).toString().toByteArray(Charsets.UTF_8)
-        val connection = (URL(BuildConfig.AI_BACKEND_URL).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 45_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Authorization", "Bearer ${BuildConfig.AI_BACKEND_TOKEN}")
+    /**
+     * Uses the bundled ML Kit image-labeling model locally on the phone.
+     * No image is uploaded and no API key/network connection is required.
+     * Returns null rather than guessing when confidence is below the threshold.
+     */
+    private fun identifyOnDevice(bitmap: Bitmap): String? {
+        val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
+        return try {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            val labels = Tasks.await(labeler.process(image), 30, TimeUnit.SECONDS)
+            val best = labels.maxByOrNull { it.confidence } ?: return null
+            if (best.confidence < MIN_CONFIDENCE) return null
+            best.text
+        } finally {
+            labeler.close()
         }
-        try {
-            connection.outputStream.use { it.write(payload) }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val response = stream.bufferedReader().use { it.readText() }
-            check(code in 200..299) { "AI service returned HTTP $code: $response" }
-            return JSONObject(response).getString("description")
-        } finally { connection.disconnect() }
     }
 
     private fun safeFileName(description: String, extension: String, id: Long): String {
@@ -132,13 +161,15 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
             .replace(Regex("[^a-z0-9]+"), "_")
             .trim('_')
             .take(55)
-            .ifBlank { "organized_media" }
-        return "${clean}_${id}.$extension"
+            .ifBlank { return "organized_media_$id.$extension" }
+        return "${clean}_$id.$extension"
     }
 
     private fun renameOriginal(uri: Uri, newName: String) {
-        val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, newName) }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+        }
         val updated = applicationContext.contentResolver.update(uri, values, null, null)
-        check(updated > 0) { "Android did not allow renaming this media item" }
+        check(updated > 0) { "Android did not allow renaming this media item; grant system rename permission if prompted" }
     }
 }
