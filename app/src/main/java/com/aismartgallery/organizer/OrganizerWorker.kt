@@ -14,6 +14,9 @@ import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -139,14 +142,28 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
     }
 
     /**
-     * Uses the bundled ML Kit image-labeling model locally on the phone.
-     * No image is uploaded and no API key/network connection is required.
-     * Returns null rather than guessing when confidence is below the threshold.
+     * Combines bundled offline OCR (Latin + Devanagari) with image labels.
+     * Strong currency evidence is preferred over generic visual labels.
+     * Returns null rather than guessing when evidence is weak.
      */
     private fun identifyOnDevice(bitmap: Bitmap): String? {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        val latin = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val devanagari = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
+        val ocrText = try {
+            val latinResult = Tasks.await(latin.process(image), 30, TimeUnit.SECONDS).text
+            val devanagariResult = Tasks.await(devanagari.process(image), 30, TimeUnit.SECONDS).text
+            "$latinResult $devanagariResult"
+        } finally {
+            latin.close()
+            devanagari.close()
+        }
+
+        val currencyName = detectIndianCurrency(ocrText)
+        if (currencyName != null) return currencyName
+
         val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
         return try {
-            val image = InputImage.fromBitmap(bitmap, 0)
             val labels = Tasks.await(labeler.process(image), 30, TimeUnit.SECONDS)
             val best = labels.maxByOrNull { it.confidence } ?: return null
             if (best.confidence < MIN_CONFIDENCE) return null
@@ -154,6 +171,41 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         } finally {
             labeler.close()
         }
+    }
+
+    /**
+     * Accept denomination only when OCR also finds a bank/currency clue.
+     * This avoids renaming an unrelated photo merely because it contains a number.
+     */
+    private fun detectIndianCurrency(rawText: String): String? {
+        val normalized = rawText.lowercase(Locale.ROOT)
+            .replace(" ", "")
+            .replace("\n", "")
+            .replace(",", "")
+            .replace(".", "")
+        val hasBankOrCurrencyClue = listOf(
+            "reservebankofindia", "rbi", "₹", "rs", "rupee", "rupees",
+            "रुपये", "रुपया", "रूपये", "रूपया", "भारतीय"
+        ).any { normalized.contains(it) }
+
+        if (!hasBankOrCurrencyClue) return null
+
+        val denominations = listOf(
+            "2000" to "two_thousand",
+            "500" to "five_hundred",
+            "200" to "two_hundred",
+            "100" to "one_hundred",
+            "50" to "fifty",
+            "20" to "twenty",
+            "10" to "ten"
+        )
+        for ((digits, name) in denominations) {
+            val devanagariDigits = digits.map { ch -> "०१२३४५६७८९"[ch.digitToInt()] }.joinToString("")
+            if (normalized.contains(digits) || normalized.contains(devanagariDigits)) {
+                return "indian_${name}_rupee_notes"
+            }
+        }
+        return null
     }
 
     private fun safeFileName(description: String, extension: String, id: Long): String {

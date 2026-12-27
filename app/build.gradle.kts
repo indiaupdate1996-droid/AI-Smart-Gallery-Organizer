@@ -10,8 +10,8 @@ android {
         applicationId = "com.aismartgallery.organizer"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2-offline"
+        versionCode = 4
+        versionName = "1.3-offline-ocr"
         buildConfigField("String", "AI_BACKEND_URL", "\"https://YOUR-SERVER.example.com/analyze\"")
         buildConfigField("String", "AI_BACKEND_TOKEN", "\"REPLACE_WITH_APP_ACCESS_TOKEN\"")
     }
@@ -31,4 +31,6 @@ dependencies {
     // Bundled ML Kit model: image labeling works offline after installation.
     implementation("com.google.mlkit:image-labeling:17.0.9")
     implementation("com.google.android.gms:play-services-tasks:18.2.0")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
 }

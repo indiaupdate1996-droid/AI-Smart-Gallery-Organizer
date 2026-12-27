@@ -5,7 +5,8 @@
 ## इस अपडेट में
 - Android के MediaStore से फोटो और वीडियो पढ़े जाते हैं।
 - हर batch में अधिकतम 5 media items process होते हैं।
-- फोटो के लिए on-device ML Kit image labeling।
+- फोटो के लिए on-device ML Kit image labeling और Latin/Devanagari OCR।
+- OCR में Reserve Bank of India/RBI/रुपये जैसे संकेत और नोट की denomination साथ मिलने पर भारतीय नोट की पहचान।
 - वीडियो के लिए लगभग 1 सेकंड के आसपास का एक frame पहचान के लिए लिया जाता है; पूरा वीडियो analyze नहीं होता।
 - GIF को image collection से पढ़ा जाता है और सामान्य image decoding में पहला frame इस्तेमाल होता है।
 - Confidence 0.75 से कम होने पर rename नहीं होगा; पुराना नाम रखा जाएगा।
@@ -30,6 +31,6 @@
 ## तकनीकी विवरण
 - Kotlin, Android SDK 35, min SDK 29
 - WorkManager (network constraint हटाया गया; on-device scan offline चल सकता है)
-- Google ML Kit bundled image-labeling model (`com.google.mlkit:image-labeling:17.0.9`)
+- Google ML Kit bundled image-labeling + Latin/Devanagari text-recognition models
 - MediaStore images/videos; GIF image collection में शामिल
 - Dashboard/History v1.1 बरकरार
