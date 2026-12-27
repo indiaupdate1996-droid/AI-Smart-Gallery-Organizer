@@ -21,7 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-
+class NeedsUserWritePermissionException(val uri: Uri) : Exception("Write permission required")
 class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     companion object {
         const val PERIODIC_NAME = "gallery_organizer_periodic"
@@ -223,7 +223,14 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
         }
-        val updated = applicationContext.contentResolver.update(uri, values, null, null)
-        check(updated > 0) { "Android did not allow renaming this media item; grant system rename permission if prompted" }
+        try {
+            val updated = applicationContext.contentResolver.update(uri, values, null, null)
+            check(updated > 0) { "Android did not allow renaming this media item" }
+        } catch (e: SecurityException) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                throw NeedsUserWritePermissionException(uri)
+            }
+            throw e
+        }
     }
 }
