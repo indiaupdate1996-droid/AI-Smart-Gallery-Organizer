@@ -10,6 +10,11 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
@@ -32,9 +37,18 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         private const val PREFS = "gallery_organizer_state"
         private const val PROCESSED = "processed_media_ids_v14"
         const val PENDING_WRITE_URIS = "pending_write_uris_v14"
-        private const val BATCH_SIZE = 5
-        // Conservative threshold: uncertain results are never used to rename files.
+        private const val BATCH_SIZE = 50
         private const val MIN_CONFIDENCE = 0.75f
+
+        private val latinRecognizer by lazy {
+            TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        }
+        private val devanagariRecognizer by lazy {
+            TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
+        }
+        private val imageLabeler by lazy {
+            ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
+        }
     }
 
     override suspend fun doWork() = withContext(Dispatchers.IO) {
@@ -42,11 +56,19 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val processed = prefs.getStringSet(PROCESSED, emptySet())?.toMutableSet() ?: mutableSetOf()
         val pending = prefs.getStringSet(PENDING_WRITE_URIS, emptySet())?.toMutableSet() ?: mutableSetOf()
         val candidates = queryMedia()
+
         var completed = 0
+        var hasRemaining = false
+
         for (item in candidates) {
-            if (completed >= BATCH_SIZE) break
             val key = "${item.id}:${item.isVideo}"
             if (processed.contains(key)) continue
+
+            if (completed >= BATCH_SIZE) {
+                hasRemaining = true
+                break
+            }
+
             GalleryHistory.setCurrent(applicationContext, item.displayName)
 
             if (item.mimeType.equals("image/svg+xml", ignoreCase = true) || item.extension == "svg") {
@@ -58,6 +80,19 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                     "SVG vector files are not supported for preview or rename"
                 )
                 pending.remove(item.uri.toString())
+                processed.add(key)
+                completed++
+                continue
+            }
+
+            if (looksAlreadyOrganized(item.displayName, item.id)) {
+                GalleryHistory.add(
+                    applicationContext,
+                    item.displayName,
+                    item.displayName,
+                    "SKIPPED",
+                    "Filename already organized"
+                )
                 processed.add(key)
                 completed++
                 continue
@@ -139,11 +174,43 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 bitmap?.recycle()
             }
         }
+
         prefs.edit()
             .putStringSet(PROCESSED, processed)
             .putStringSet(PENDING_WRITE_URIS, pending)
             .apply()
+
+        if (hasRemaining) {
+            scheduleNextAutoBatch()
+        } else {
+            ensurePeriodicFallback()
+        }
+
         Result.success()
+    }
+
+    private fun scheduleNextAutoBatch() {
+        val next = OneTimeWorkRequestBuilder<OrganizerWorker>().build()
+        WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+            ONE_TIME_NAME,
+            ExistingWorkPolicy.REPLACE,
+            next
+        )
+    }
+
+    private fun ensurePeriodicFallback() {
+        val periodic = PeriodicWorkRequestBuilder<OrganizerWorker>(15, TimeUnit.MINUTES).build()
+        WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
+            PERIODIC_NAME,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            periodic
+        )
+    }
+
+    private fun looksAlreadyOrganized(displayName: String, id: Long): Boolean {
+        val lower = displayName.lowercase(Locale.US)
+        return lower.endsWith("_$id.${displayName.substringAfterLast('.', "")}".lowercase(Locale.US)) ||
+            lower.startsWith("organized_media_")
     }
 
     private data class MediaItem(
@@ -201,35 +268,37 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 retriever.release()
             }
         } else {
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 1024) sampleSize *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
         }
     }
 
     private fun identifyOnDevice(bitmap: Bitmap): String? {
         val image = InputImage.fromBitmap(bitmap, 0)
-        val latin = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        val devanagari = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
         val ocrText = try {
-            val latinResult = Tasks.await(latin.process(image), 30, TimeUnit.SECONDS).text
-            val devanagariResult = Tasks.await(devanagari.process(image), 30, TimeUnit.SECONDS).text
+            val latinResult = Tasks.await(latinRecognizer.process(image), 20, TimeUnit.SECONDS).text
+            val devanagariResult = Tasks.await(devanagariRecognizer.process(image), 20, TimeUnit.SECONDS).text
             "$latinResult $devanagariResult"
-        } finally {
-            latin.close()
-            devanagari.close()
+        } catch (_: Exception) {
+            ""
         }
 
         val currencyName = detectIndianCurrency(ocrText)
         if (currencyName != null) return currencyName
 
-        val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
-        return try {
-            val labels = Tasks.await(labeler.process(image), 30, TimeUnit.SECONDS)
-            val best = labels.maxByOrNull { it.confidence } ?: return null
-            if (best.confidence < MIN_CONFIDENCE) return null
-            best.text
-        } finally {
-            labeler.close()
+        val labels = try {
+            Tasks.await(imageLabeler.process(image), 20, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            return null
         }
+        val best = labels.maxByOrNull { it.confidence } ?: return null
+        if (best.confidence < MIN_CONFIDENCE) return null
+        return best.text
     }
 
     private fun detectIndianCurrency(rawText: String): String? {
