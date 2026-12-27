@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(0xFF6D91FF.toInt())
         }
         val intro = TextView(this).apply {
-            text = "Photos • Videos • GIFs\nOn-device AI identifies media offline and renames the original file only when confidence is high. No media is uploaded or deleted. Each batch processes up to 5 files. Select Allow all photos and videos for full-gallery access."
+            text = "Photos • Videos • GIFs\nOn-device AI identifies media offline and renames the original file only when confidence is high. No media is uploaded or deleted. Background batches run automatically. Select Allow all photos and videos for full-gallery access."
             textSize = 15f
             setTextColor(0xFFE0E0E0.toInt())
             setPadding(0, 16, 0, 18)
@@ -234,18 +234,28 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || writePromptShownThisSession) return
         val prefs = getSharedPreferences("gallery_organizer_state", Context.MODE_PRIVATE)
         val raw = prefs.getStringSet(OrganizerWorker.PENDING_WRITE_URIS, emptySet()).orEmpty()
-        val uris = raw.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }.distinct().take(20)
+        val uris = raw.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }.distinct().take(10)
         if (uris.isEmpty()) return
         writePromptShownThisSession = true
-        val pendingIntent = MediaStore.createWriteRequest(contentResolver, uris)
-        writeRequestLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+        try {
+            val pendingIntent = MediaStore.createWriteRequest(contentResolver, uris)
+            writeRequestLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+        } catch (_: Exception) {
+            prefs.edit().remove(OrganizerWorker.PENDING_WRITE_URIS).apply()
+        }
     }
 
     private fun clearPendingAndRetry() {
         val prefs = getSharedPreferences("gallery_organizer_state", Context.MODE_PRIVATE)
-        prefs.edit().remove(OrganizerWorker.PENDING_WRITE_URIS).remove("processed_media_ids_v14").apply()
+        prefs.edit().remove(OrganizerWorker.PENDING_WRITE_URIS).apply()
         writePromptShownThisSession = false
-        enqueueOneBatch()
+        val request = OneTimeWorkRequestBuilder<OrganizerWorker>().build()
+        WorkManager.getInstance(this).enqueueUniqueWork(
+            OrganizerWorker.ONE_TIME_NAME,
+            ExistingWorkPolicy.REPLACE,
+            request
+        )
+        status.text = "Status: Retrying pending items after permission grant."
     }
 
     private fun startOrganizer() {
