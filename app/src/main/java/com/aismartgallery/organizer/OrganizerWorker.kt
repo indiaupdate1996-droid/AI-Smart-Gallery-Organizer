@@ -36,24 +36,33 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
             if (completed >= BATCH_SIZE) break
             val key = "${item.id}:${item.isVideo}"
             if (processed.contains(key)) continue
+            GalleryHistory.setCurrent(applicationContext, item.displayName)
             try {
                 val bitmap = makePreview(item.uri, item.isVideo)
-                if (bitmap == null) { processed.add(key); continue }
+                if (bitmap == null) {
+                    GalleryHistory.add(applicationContext, item.displayName, "", "FAILED", "Preview could not be created")
+                    processed.add(key)
+                    completed++
+                    continue
+                }
                 val description = requestAiDescription(bitmap, item.mimeType)
                 bitmap.recycle()
                 val newName = safeFileName(description, item.extension, item.id)
                 renameOriginal(item.uri, newName)
+                GalleryHistory.add(applicationContext, item.displayName, newName, "RENAMED")
                 processed.add(key)
                 completed++
-            } catch (_: Exception) {
-                // Leave failed items unprocessed so a later scheduled batch can retry.
+            } catch (e: Exception) {
+                GalleryHistory.add(applicationContext, item.displayName, "", "FAILED", e.message ?: "Unknown error")
+                // Failed media remains eligible for retry in a later batch.
+                completed++
             }
         }
         prefs.edit().putStringSet(PROCESSED, processed).apply()
         Result.success()
     }
 
-    private data class MediaItem(val id: Long, val uri: Uri, val isVideo: Boolean, val mimeType: String, val extension: String)
+    private data class MediaItem(val id: Long, val uri: Uri, val isVideo: Boolean, val mimeType: String, val extension: String, val displayName: String)
 
     private fun queryMedia(): List<MediaItem> {
         val result = mutableListOf<MediaItem>()
@@ -73,7 +82,7 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                     val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
                     val name = cursor.getString(nameCol) ?: "media"
                     val ext = name.substringAfterLast('.', if (isVideo) "mp4" else "jpg").lowercase(Locale.US)
-                    result.add(MediaItem(id, ContentUris.withAppendedId(collection, id), isVideo, mime, ext))
+                    result.add(MediaItem(id, ContentUris.withAppendedId(collection, id), isVideo, mime, ext, name))
                 }
             }
         }
@@ -94,7 +103,7 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
     }
 
     private fun requestAiDescription(bitmap: Bitmap, mimeType: String): String {
-        require(!BuildConfig.AI_BACKEND_URL.contains("YOUR-SERVER")) { "Set up the secure AI backend URL first" }
+        require(!BuildConfig.AI_BACKEND_URL.contains("YOUR-SERVER")) { "AI server is not configured yet" }
         val resized = Bitmap.createScaledBitmap(bitmap, minOf(bitmap.width, 768), minOf(bitmap.height, 768), true)
         val bytes = ByteArrayOutputStream().use { out -> resized.compress(Bitmap.CompressFormat.JPEG, 78, out); out.toByteArray() }
         if (resized !== bitmap) resized.recycle()
@@ -113,7 +122,7 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val response = stream.bufferedReader().use { it.readText() }
-            check(code in 200..299) { "AI service returned HTTP $code" }
+            check(code in 200..299) { "AI service returned HTTP $code: $response" }
             return JSONObject(response).getString("description")
         } finally { connection.disconnect() }
     }

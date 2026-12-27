@@ -37,3 +37,11 @@
 - MediaStore images/videos; GIF image collection में शामिल
 - Video preview: MediaMetadataRetriever से एक frame
 - Online vision analysis: OpenAI `gpt-4.1-mini` via server-side Node.js backend
+
+## संस्करण 1.1: Scan Activity Dashboard
+- ऐप में Scanned, Renamed और Failed के कुल आँकड़े दिखते हैं।
+- हर कोशिश का पुराना नाम, नया नाम, स्थिति, समय और विफलता का कारण History में दिखता है।
+- Dashboard खुले रहने पर लगभग हर 3 सेकंड में अपडेट होता है।
+- History के आखिरी 200 रिकॉर्ड फोन पर रखे जाते हैं।
+
+महत्वपूर्ण: इस अपडेट में Dashboard/History जोड़े गए हैं। ऑनलाइन AI Rename चालू करने से पहले `app/build.gradle.kts` में `AI_BACKEND_URL` और `AI_BACKEND_TOKEN` को अपने तैनात सुरक्षित backend के सही मानों से सेट करना आवश्यक है। अभी दिए गए placeholder URL के साथ AI अनुरोध सफल नहीं होगा। ऐप को तब तक Background Scanning पर न छोड़ें।

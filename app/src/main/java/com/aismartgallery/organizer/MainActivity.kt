@@ -4,8 +4,12 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,10 +22,24 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
+    private lateinit var totals: TextView
+    private lateinit var current: TextView
+    private lateinit var history: LinearLayout
+    private val handler = Handler(Looper.getMainLooper())
+    private val refreshTask = object : Runnable {
+        override fun run() {
+            refreshDashboard()
+            handler.postDelayed(this, 3000)
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -32,50 +50,116 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 64, 48, 40)
+            setPadding(24, 28, 24, 24)
+            setBackgroundColor(0xFF101010.toInt())
         }
         val heading = TextView(this).apply {
             text = "AI Smart Gallery Organizer"
             textSize = 25f
-            setTextColor(0xFF183FA8.toInt())
+            setTextColor(0xFF6D91FF.toInt())
         }
         val intro = TextView(this).apply {
-            text = "Photos • Videos • GIFs\n\nThe app analyzes media online and renames the original file. It never deletes media. Each scan processes up to 5 files to reduce battery and data use."
-            textSize = 16f
-            setPadding(0, 24, 0, 24)
-        }
-        status = TextView(this).apply {
-            text = "Status: Not running"
+            text = "Photos • Videos • GIFs\nAI scans media online and renames the original file. No media is deleted. Each batch processes up to 5 files."
             textSize = 15f
-            setPadding(0, 12, 0, 24)
+            setTextColor(0xFFE0E0E0.toInt())
+            setPadding(0, 16, 0, 18)
         }
+        status = makeText("Status: Not running", 15f)
+        totals = makeText("Scanned: 0     Renamed: 0     Failed: 0", 16f)
+        current = makeText("Currently scanning: None", 14f)
         val start = Button(this).apply {
-            text = "Allow access & start scanning"
+            text = "ALLOW ACCESS & START SCANNING"
             setOnClickListener { requestMediaPermission() }
         }
         val scanNow = Button(this).apply {
-            text = "Scan a small batch now"
-            setOnClickListener {
-                if (hasMediaPermission()) enqueueOneBatch() else requestMediaPermission()
-            }
+            text = "SCAN A SMALL BATCH NOW"
+            setOnClickListener { if (hasMediaPermission()) enqueueOneBatch() else requestMediaPermission() }
         }
         val stop = Button(this).apply {
-            text = "Pause background scanning"
+            text = "PAUSE BACKGROUND SCANNING"
             setOnClickListener {
                 WorkManager.getInstance(this@MainActivity).cancelUniqueWork(OrganizerWorker.PERIODIC_NAME)
                 WorkManager.getInstance(this@MainActivity).cancelUniqueWork(OrganizerWorker.ONE_TIME_NAME)
-                status.text = "Status: Paused. No more background batches will be scheduled."
+                status.text = "Status: Paused. Background scanning is stopped."
+                refreshDashboard()
             }
         }
-        layout.addView(heading)
-        layout.addView(intro)
-        layout.addView(status)
-        layout.addView(start)
-        layout.addView(scanNow)
-        layout.addView(stop)
-        setContentView(layout)
+        val section = makeText("SCAN & RENAME HISTORY", 19f).apply {
+            setTextColor(0xFF8EA9FF.toInt())
+            setPadding(0, 22, 0, 10)
+        }
+        val historyScroll = ScrollView(this).apply {
+            addView(LinearLayout(this@MainActivity).also { history = it.apply { orientation = LinearLayout.VERTICAL } })
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
+        root.addView(heading)
+        root.addView(intro)
+        root.addView(status)
+        root.addView(totals)
+        root.addView(current)
+        root.addView(start)
+        root.addView(scanNow)
+        root.addView(stop)
+        root.addView(section)
+        root.addView(historyScroll)
+        setContentView(root)
+        refreshDashboard()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handler.post(refreshTask)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(refreshTask)
+        super.onPause()
+    }
+
+    private fun makeText(value: String, size: Float) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(0xFFE5E5E5.toInt())
+        setPadding(0, 7, 0, 7)
+    }
+
+    private fun refreshDashboard() {
+        val data = GalleryHistory.snapshot(this)
+        totals.text = "Scanned: ${data.optInt("scanned")}     Renamed: ${data.optInt("renamed")}     Failed: ${data.optInt("failed")}"
+        val active = data.optString("current")
+        current.text = if (active.isBlank()) "Currently scanning: None" else "Currently scanning: $active"
+        val items = data.optJSONArray("history")
+        history.removeAllViews()
+        if (items == null || items.length() == 0) {
+            history.addView(makeText("No scan history yet. Start a scan to see each file here.", 14f))
+            return
+        }
+        for (i in items.length() - 1 downTo 0) {
+            val item = items.optJSONObject(i) ?: JSONObject()
+            val statusText = item.optString("status")
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(12, 10, 12, 10)
+                setBackgroundColor(0xFF202020.toInt())
+            }
+            val state = TextView(this).apply {
+                text = if (statusText == "RENAMED") "✓ RENAMED" else "! FAILED"
+                textSize = 13f
+                setTextColor(if (statusText == "RENAMED") 0xFF69D39A.toInt() else 0xFFFF8585.toInt())
+            }
+            val old = makeText("Old: ${item.optString("oldName")}", 14f)
+            row.addView(state)
+            row.addView(old)
+            if (statusText == "RENAMED") row.addView(makeText("New: ${item.optString("newName")}", 14f))
+            val detail = item.optString("detail")
+            if (detail.isNotBlank()) row.addView(makeText("Reason: $detail", 12f))
+            val time = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(item.optLong("time")))
+            row.addView(makeText(time, 11f))
+            val params = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8 }
+            history.addView(row, params)
+        }
     }
 
     private fun requestedPermissions(): Array<String> = if (Build.VERSION.SDK_INT >= 34) {
@@ -94,12 +178,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun startOrganizer() {
         val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-        val request = PeriodicWorkRequestBuilder<OrganizerWorker>(15, TimeUnit.MINUTES)
-            .setConstraints(constraints)
-            .build()
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-            OrganizerWorker.PERIODIC_NAME, ExistingPeriodicWorkPolicy.UPDATE, request
-        )
+        val request = PeriodicWorkRequestBuilder<OrganizerWorker>(15, TimeUnit.MINUTES).setConstraints(constraints).build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(OrganizerWorker.PERIODIC_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
         enqueueOneBatch()
         status.text = "Status: Running. Android may delay background batches to save battery."
         Toast.makeText(this, "Gallery organizer started", Toast.LENGTH_SHORT).show()
@@ -109,6 +189,6 @@ class MainActivity : AppCompatActivity() {
         val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         val request = OneTimeWorkRequestBuilder<OrganizerWorker>().setConstraints(constraints).build()
         WorkManager.getInstance(this).enqueueUniqueWork(OrganizerWorker.ONE_TIME_NAME, ExistingWorkPolicy.KEEP, request)
-        status.text = "Status: A batch has been queued. Check again after it finishes."
+        status.text = "Status: A batch has been queued. History updates when each file finishes."
     }
 }
