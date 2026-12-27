@@ -10,8 +10,8 @@ android {
         applicationId = "com.aismartgallery.organizer"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3-offline-ocr"
+        versionCode = 5
+        versionName = "1.4-gallery-fix"
         buildConfigField("String", "AI_BACKEND_URL", "\"https://YOUR-SERVER.example.com/analyze\"")
         buildConfigField("String", "AI_BACKEND_TOKEN", "\"REPLACE_WITH_APP_ACCESS_TOKEN\"")
     }

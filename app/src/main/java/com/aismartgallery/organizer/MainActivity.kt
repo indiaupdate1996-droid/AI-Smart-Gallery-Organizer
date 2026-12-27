@@ -42,8 +42,15 @@ class MainActivity : AppCompatActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        val granted = result.values.any { it }
-        if (granted) startOrganizer() else Toast.makeText(this, "Media access permission is required to scan your gallery.", Toast.LENGTH_LONG).show()
+        if (hasFullMediaPermission()) {
+            startOrganizer()
+        } else {
+            Toast.makeText(
+                this,
+                "Please choose Allow all photos and videos. Selected-only access cannot scan the full gallery.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,7 +66,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(0xFF6D91FF.toInt())
         }
         val intro = TextView(this).apply {
-            text = "Photos • Videos • GIFs\nOn-device AI identifies media offline and renames the original file only when confidence is high. No media is uploaded or deleted. Each batch processes up to 5 files."
+            text = "Photos • Videos • GIFs\nOn-device AI identifies media offline and renames the original file only when confidence is high. No media is uploaded or deleted. Each batch processes up to 5 files. Select Allow all photos and videos for full-gallery access."
             textSize = 15f
             setTextColor(0xFFE0E0E0.toInt())
             setPadding(0, 16, 0, 18)
@@ -178,9 +185,16 @@ class MainActivity : AppCompatActivity() {
         arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-    private fun hasMediaPermission(): Boolean = requestedPermissions().any {
-        ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    private fun hasFullMediaPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= 33) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
     }
+
+    private fun hasMediaPermission(): Boolean = hasFullMediaPermission()
 
     private fun requestMediaPermission() = permissionLauncher.launch(requestedPermissions())
 

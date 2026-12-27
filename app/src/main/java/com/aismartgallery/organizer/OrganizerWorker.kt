@@ -27,7 +27,7 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         const val PERIODIC_NAME = "gallery_organizer_periodic"
         const val ONE_TIME_NAME = "gallery_organizer_one_batch"
         private const val PREFS = "gallery_organizer_state"
-        private const val PROCESSED = "processed_media_ids"
+        private const val PROCESSED = "processed_media_ids_v14"
         private const val BATCH_SIZE = 5
         // Conservative threshold: uncertain results are never used to rename files.
         private const val MIN_CONFIDENCE = 0.75f
@@ -72,7 +72,9 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 completed++
             } catch (e: Exception) {
                 GalleryHistory.add(applicationContext, item.displayName, "", "FAILED", e.message ?: "On-device identification or rename failed")
-                // Failed media remains eligible for retry in a later batch.
+                // Record every attempted item so one inaccessible file cannot block the queue.
+                // A future "Retry failed" action can explicitly clear these IDs.
+                processed.add(key)
                 completed++
             } finally {
                 bitmap?.recycle()
@@ -109,7 +111,7 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 projection,
                 null,
                 null,
-                "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                "${MediaStore.MediaColumns.DATE_ADDED} ASC"
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)

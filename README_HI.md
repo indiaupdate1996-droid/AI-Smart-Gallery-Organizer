@@ -34,3 +34,13 @@
 - Google ML Kit bundled image-labeling + Latin/Devanagari text-recognition models
 - MediaStore images/videos; GIF image collection में शामिल
 - Dashboard/History v1.1 बरकरार
+
+
+## संस्करण 1.4 — Android 14/15 permission और scan queue सुधार
+- Full gallery scan शुरू करने से पहले Images और Videos दोनों की पूर्ण अनुमति जाँची जाती है। केवल selected-photo permission होने पर ऐप स्पष्ट संदेश देता है।
+- MediaStore items पुराने से नए क्रम में लिए जाते हैं ताकि scan आगे बढ़े।
+- किसी एक inaccessible/failed item को attempted list में रखा जाता है, ताकि वही item हर batch में queue को रोक न दे।
+- प्रत्येक batch अभी भी अधिकतम 5 items process करता है; periodic WorkManager Android battery restrictions के अधीन है।
+- Full gallery scan के लिए Android permission dialog में "Allow all" चुनना जरूरी है। Selected-only access में बाकी gallery दिखाई नहीं देगी।
+
+- v1.4 में processed-media सूची की नई version key है, इसलिए पुराने संस्करण में कम confidence के कारण छूटी हुई files नई OCR logic से दोबारा जाँची जा सकेंगी।
