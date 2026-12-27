@@ -1,17 +1,20 @@
 package com.aismartgallery.organizer
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
+import android.provider.MediaStore
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -32,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var current: TextView
     private lateinit var history: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
+    private var writePromptShownThisSession = false
     private val refreshTask = object : Runnable {
         override fun run() {
             refreshDashboard()
@@ -41,7 +45,7 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
+    ) { _ ->
         if (hasFullMediaPermission()) {
             startOrganizer()
         } else {
@@ -50,6 +54,16 @@ class MainActivity : AppCompatActivity() {
                 "Please choose Allow all photos and videos. Selected-only access cannot scan the full gallery.",
                 Toast.LENGTH_LONG
             ).show()
+        }
+    }
+
+    private val writeRequestLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        if (res.resultCode == RESULT_OK) {
+            clearPendingAndRetry()
+        } else {
+            Toast.makeText(this, "Write permission was not granted.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -116,6 +130,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         handler.post(refreshTask)
+        promptPendingWritePermission()
     }
 
     override fun onPause() {
@@ -178,7 +193,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestedPermissions(): Array<String> = if (Build.VERSION.SDK_INT >= 34) {
-        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VIDEO,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        )
     } else if (Build.VERSION.SDK_INT >= 33) {
         arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
     } else {
@@ -198,9 +217,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestMediaPermission() = permissionLauncher.launch(requestedPermissions())
 
+    private fun promptPendingWritePermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || writePromptShownThisSession) return
+        val prefs = getSharedPreferences("gallery_organizer_state", Context.MODE_PRIVATE)
+        val raw = prefs.getStringSet(OrganizerWorker.PENDING_WRITE_URIS, emptySet()).orEmpty()
+        val uris = raw.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }.take(20)
+        if (uris.isEmpty()) return
+        writePromptShownThisSession = true
+        val pendingIntent = MediaStore.createWriteRequest(contentResolver, uris)
+        writeRequestLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+    }
+
+    private fun clearPendingAndRetry() {
+        val prefs = getSharedPreferences("gallery_organizer_state", Context.MODE_PRIVATE)
+        prefs.edit().remove(OrganizerWorker.PENDING_WRITE_URIS).remove("processed_media_ids_v14").apply()
+        writePromptShownThisSession = false
+        enqueueOneBatch()
+    }
+
     private fun startOrganizer() {
         val request = PeriodicWorkRequestBuilder<OrganizerWorker>(15, TimeUnit.MINUTES).build()
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(OrganizerWorker.PERIODIC_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            OrganizerWorker.PERIODIC_NAME,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            request
+        )
         enqueueOneBatch()
         status.text = "Status: Running. Android may delay background batches to save battery."
         Toast.makeText(this, "Gallery organizer started", Toast.LENGTH_SHORT).show()
@@ -208,7 +249,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun enqueueOneBatch() {
         val request = OneTimeWorkRequestBuilder<OrganizerWorker>().build()
-        WorkManager.getInstance(this).enqueueUniqueWork(OrganizerWorker.ONE_TIME_NAME, ExistingWorkPolicy.KEEP, request)
+        WorkManager.getInstance(this).enqueueUniqueWork(
+            OrganizerWorker.ONE_TIME_NAME,
+            ExistingWorkPolicy.KEEP,
+            request
+        )
         status.text = "Status: A batch has been queued. History updates when each file finishes."
     }
 }
