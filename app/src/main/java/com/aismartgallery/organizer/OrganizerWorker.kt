@@ -40,6 +40,7 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork() = withContext(Dispatchers.IO) {
         val prefs = applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val processed = prefs.getStringSet(PROCESSED, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val pending = prefs.getStringSet(PENDING_WRITE_URIS, emptySet())?.toMutableSet() ?: mutableSetOf()
         val candidates = queryMedia()
         var completed = 0
         for (item in candidates) {
@@ -47,6 +48,21 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val key = "${item.id}:${item.isVideo}"
             if (processed.contains(key)) continue
             GalleryHistory.setCurrent(applicationContext, item.displayName)
+
+            if (item.mimeType.equals("image/svg+xml", ignoreCase = true) || item.extension == "svg") {
+                GalleryHistory.add(
+                    applicationContext,
+                    item.displayName,
+                    item.displayName,
+                    "SKIPPED",
+                    "SVG vector files are not supported for preview or rename"
+                )
+                pending.remove(item.uri.toString())
+                processed.add(key)
+                completed++
+                continue
+            }
+
             var bitmap: Bitmap? = null
             try {
                 bitmap = makePreview(item.uri, item.isVideo)
@@ -96,12 +112,11 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                         "Identified on-device; confidence threshold passed"
                     )
                 }
+                pending.remove(item.uri.toString())
                 processed.add(key)
                 completed++
             } catch (e: NeedsUserWritePermissionException) {
-                val pending = prefs.getStringSet(PENDING_WRITE_URIS, emptySet())?.toMutableSet() ?: mutableSetOf()
                 pending.add(e.uri.toString())
-                prefs.edit().putStringSet(PENDING_WRITE_URIS, pending).apply()
                 GalleryHistory.add(
                     applicationContext,
                     item.displayName,
@@ -118,15 +133,16 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
                     "FAILED",
                     e.message ?: "On-device identification or rename failed"
                 )
-                // Record every attempted item so one inaccessible file cannot block the queue.
-                // A future "Retry failed" action can explicitly clear these IDs.
                 processed.add(key)
                 completed++
             } finally {
                 bitmap?.recycle()
             }
         }
-        prefs.edit().putStringSet(PROCESSED, processed).apply()
+        prefs.edit()
+            .putStringSet(PROCESSED, processed)
+            .putStringSet(PENDING_WRITE_URIS, pending)
+            .apply()
         Result.success()
     }
 
@@ -189,11 +205,6 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
     }
 
-    /**
-     * Combines bundled offline OCR (Latin + Devanagari) with image labels.
-     * Strong currency evidence is preferred over generic visual labels.
-     * Returns null rather than guessing when evidence is weak.
-     */
     private fun identifyOnDevice(bitmap: Bitmap): String? {
         val image = InputImage.fromBitmap(bitmap, 0)
         val latin = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -221,10 +232,6 @@ class OrganizerWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
     }
 
-    /**
-     * Accept denomination only when OCR also finds a bank/currency clue.
-     * This avoids renaming an unrelated photo merely because it contains a number.
-     */
     private fun detectIndianCurrency(rawText: String): String? {
         val normalized = rawText.lowercase(Locale.ROOT)
             .replace(" ", "")
